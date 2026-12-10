@@ -12,10 +12,12 @@ the proven diff, written to its own diff for a human to review.
 
 from __future__ import annotations
 
+import ast
 import difflib
 import os
 import re
 import shutil
+import sys
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -55,6 +57,7 @@ Rescan = Callable[
 ]  # (work, file, tools) -> (hits on that file | None, why not)
 
 ASK = """Propose the smallest safe change that removes the vulnerability and keeps behaviour for normal inputs.
+Use only the standard library and what the project already imports: never add a dependency.
 Line numbers refer to the numbered code above. JSON only:
 {"start": <first line to replace>, "end": <last line to replace>, "replacement": "<new code for those lines, \
 same indentation>", "imports": ["<import line>"], "why": "<one sentence>"}"""
@@ -310,7 +313,7 @@ def _fix_one(
             continue
         tried.add(new)
         verdict, why, tests_after, after = _prove(
-            work, path, f, new, original, baseline, base, rescan, which, test_cmd
+            work, path, f, new, original, baseline, base, rescan, which, test_cmd, src
         )
         if verdict is None:
             suggestion = _unified(f.file, src, new, secret_texts)
@@ -389,12 +392,65 @@ def _fix_route(
     return _Outcome("rejected", why, ({"by": by, "result": "rejected", "why": why},))
 
 
-def _prove(work, path, f, new, original, baseline, base, rescan, which, test_cmd):
+# import name -> the distribution that provides it, where they differ
+_DIST_OF = {"yaml": "pyyaml", "pil": "pillow", "sklearn": "scikit-learn", "cv2": "opencv-python",
+            "bs4": "beautifulsoup4", "dateutil": "python-dateutil", "jwt": "pyjwt", "dotenv": "python-dotenv"}
+
+
+def _top_imports(src: str) -> set[str]:
+    """Top-level module names a Python source imports (absolute imports only)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def _declared(repo: str) -> set[str]:
+    """Normalized distribution names the project declares (requirements*.txt, pyproject.toml)."""
+    names = set()
+    for dirpath, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for fn in files:
+            if not ((fn.startswith("requirements") and fn.endswith(".txt")) or fn == "pyproject.toml"):
+                continue
+            with open(os.path.join(dirpath, fn), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            pat = r"(?m)^\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)" if fn.endswith(".txt") else r"[\"']([A-Za-z0-9][A-Za-z0-9_.\-]*)\s*(?:\[[^\]]*\])?\s*(?:[<>=!~;]|[\"'])"
+            names.update(re.sub(r"[-_.]+", "-", m).lower() for m in re.findall(pat, text))
+    return names
+
+
+def undeclared_imports(repo: str, old_src: str, new_src: str) -> list[str]:
+    """Packages a fix starts importing that are neither stdlib, nor in the repo, nor declared."""
+    added = _top_imports(new_src) - _top_imports(old_src)
+    declared = _declared(repo)
+    out = []
+    for name in sorted(added):
+        norm = re.sub(r"[-_.]+", "-", name).lower()
+        local = os.path.exists(os.path.join(repo, name)) or os.path.exists(os.path.join(repo, name + ".py"))
+        dist = _DIST_OF.get(name.lower(), norm)
+        if name in sys.stdlib_module_names or local or dist in declared or norm in declared:
+            continue
+        out.append(name)
+    return out
+
+
+def _prove(work, path, f, new, original, baseline, base, rescan, which, test_cmd, src=""):
     """(True | None | False, why, tests after, the tools' hits after)."""
     _write(path, new)
     ok, why = syntax_ok(path)
     if not ok:
         return False, why, None, None
+    extra = undeclared_imports(work, src, new) if path.endswith(".py") else []
+    if extra:
+        return False, f"imports {', '.join(extra)}, which the project does not declare", None, None
     after, why_not = rescan(work, f.file, which)
     if after is None:
         return False, f"could not re-run the tool: {why_not}", None, None
