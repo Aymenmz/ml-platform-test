@@ -436,6 +436,37 @@ def clock(adv, prio):
     return (f"OVERDUE by {span}" if left < 0 else f"{span} left") + since
 
 
+def locate(rows, pins, root):
+    """Dependency rows with the manifest file and line of their pin, where a manifest pins them.
+
+    Code scanning (SARIF) rejects a whole upload when one result has no location, and a reader
+    wants the line to change anyway.
+    """
+    files = {}
+    for _eco, name, version, rel in pins:
+        files.setdefault((name.lower(), version), rel)
+    out = []
+    for r in rows:
+        name, version = (r.get("upgrade") or (None, None))[:2]
+        rel = files.get((str(name).lower(), version)) if name else None
+        line = _pin_line(os.path.join(root, rel), name) if rel else 0
+        out.append({**r, "file": rel, "line": line} if rel and line else r)
+    return out
+
+
+def _pin_line(path, name):
+    """1-based line of the first line naming the package, 0 if none (or the file is unreadable)."""
+    pat = re.compile(rf"(?i)(^|[\s\"'/])({re.escape(name)})([\s\"'\[=<>~!@:]|$)")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for n, line in enumerate(fh, 1):
+                if pat.search(line.split("#")[0]):
+                    return n
+    except OSError:
+        return 0
+    return 0
+
+
 def rows(advs, exposure):
     out = []
     for x in advs:

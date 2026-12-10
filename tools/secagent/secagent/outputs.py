@@ -51,14 +51,15 @@ def as_json(path, meta, rows):
 def sarif(path, rows):
     rules, results = {}, []
     for r in rows:
+        if not r.get("file"):   # code scanning rejects the whole file for one result without a location
+            continue
         rid = str(r.get("rule") or r["area"])
         rules.setdefault(rid, {"id": rid, "shortDescription": {"text": rid},
                                "help": {"text": r["fix"] or rid}})
         res = {"ruleId": rid, "level": SARIF_LVL[r["sev"]],
                "message": {"text": f"[{r['prio']}] {r['what']}" + (f" · {r['clock']}" if r.get("clock") else "")},
                "partialFingerprints": {"secagent/v1": _id(r)}}
-        if r.get("file"):
-            res["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": r["file"].replace(os.sep, "/")},
+        res["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": r["file"].replace(os.sep, "/")},
                                                       "region": {"startLine": max(1, int(r.get("line") or 1))}}}]
         results.append(res)
     doc = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",

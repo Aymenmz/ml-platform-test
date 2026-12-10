@@ -221,7 +221,7 @@ def dependency_rows(
     """Advisory rows, ranked with the exposure the config states plus what the repo itself exposes."""
     pins = D.inventory(root, W.walk)
     advs, label, notes = ADV.gather(root, cfg, docs, pins, online)
-    rows = D.rows(advs, RK.exposure(findings, cfg["exposure"]))
+    rows = D.locate(D.rows(advs, RK.exposure(findings, cfg["exposure"])), pins, root)
     rows = [
         {**r, "status": "ignored"} if CFG.ignored(r, cfg, root) else r for r in rows
     ]
